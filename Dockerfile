@@ -1,3 +1,12 @@
+FROM node:22-slim AS frontend-build
+
+WORKDIR /web
+COPY web/package.json web/package-lock.json ./
+RUN npm install
+COPY web/ ./
+RUN npm run build
+
+
 FROM ghcr.io/astral-sh/uv:0.14-debian-slim@sha256:0b87012c8205662b20c0bd21ac93d06455e7b1d44a2c9a07ff41c02c397ce7c8 AS build
 
 SHELL ["sh", "-exc"]
@@ -36,6 +45,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 COPY src ./src
 COPY scripts ./scripts
 COPY desto_scripts/. /app/desto_scripts/
+COPY --from=frontend-build /web/dist ./web/dist
 
 # Install the project itself
 RUN --mount=type=cache,target=/root/.cache/uv \
@@ -62,5 +72,4 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
     CMD curl -f http://localhost:8809 || exit 1
 
 # Start atd in the background, then run the dashboard
-# Use -m to run as module to avoid some NiceGUI reload/startup issues in Docker
-CMD service atd start && uv run python3 -m desto.app.dashboard
+CMD service atd start && uv run python3 -m desto.api

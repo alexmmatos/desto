@@ -56,6 +56,35 @@ def test_start_tmux_session_creates_tmux_session(mock_redis_class, mock_subproce
 
 @patch("desto.core.service.subprocess")
 @patch("desto.core.service.DestoRedisClient")
+def test_start_tmux_session_passes_env_as_dash_e_flags(mock_redis_class, mock_subprocess, mock_ui, mock_logger, tmp_path):
+    """Secrets are passed as `tmux -e VAR=value`, never embedded in the command text."""
+    mock_redis_instance = Mock()
+    mock_redis_instance.is_connected.return_value = True
+    mock_redis_redis = Mock()
+    mock_redis_redis.scan_iter.return_value = []
+    mock_redis_redis.hset.return_value = True
+    mock_redis_redis.expire.return_value = True
+    mock_redis_redis.hgetall.return_value = {}
+    mock_redis_redis.publish.return_value = True
+    mock_redis_instance.redis = mock_redis_redis
+    mock_redis_class.return_value = mock_redis_instance
+
+    mock_subprocess.run.return_value.returncode = 0
+    mock_subprocess.CalledProcessError = Exception
+
+    tmux = TmuxManager(mock_ui, mock_logger, log_dir=tmp_path, scripts_dir=tmp_path)
+    tmux.start_tmux_session("test", "echo hello", mock_logger, env={"API_KEY": "s3cret"})
+
+    call_args = mock_subprocess.run.call_args[0][0]
+    assert call_args[:4] == ["tmux", "new-session", "-d", "-s"]
+    assert "-e" in call_args
+    assert "API_KEY=s3cret" in call_args
+    # The secret must never be folded into the shell command string.
+    assert "s3cret" not in call_args[-1]
+
+
+@patch("desto.core.service.subprocess")
+@patch("desto.core.service.DestoRedisClient")
 def test_kill_session_calls_tmux_kill(mock_redis_class, mock_subprocess, mock_ui, mock_logger, tmp_path):
     # Mock Redis to be available
     mock_redis_instance = Mock()

@@ -225,7 +225,7 @@ class TestLoggingIntegration(unittest.TestCase):
             self.skipTest("LogSection not available")
 
         log_section = LogSection()
-        log_section.log_display = Mock()  # Mock the UI component
+        log_section.list_container = Mock()  # Mock the UI component
 
         # Test adding messages
         test_messages = ["Message 1", "Message 2", "Message 3"]
@@ -233,33 +233,29 @@ class TestLoggingIntegration(unittest.TestCase):
         for msg in test_messages:
             log_section.update_log_messages(msg)
 
-        # Verify messages were stored
-        self.assertEqual(len(log_section.log_messages), 3)
-        self.assertEqual(log_section.log_messages, test_messages)
-
-        # Verify refresh_log_display was called correctly
-        log_section.refresh_log_display()
-        expected_display = "\n".join(test_messages)
-        log_section.log_display.value = expected_display
+        # Verify messages were stored (plain strings are wrapped with level INFO and a timestamp)
+        self.assertEqual(len(log_section.entries), 3)
+        self.assertEqual([e["text"] for e in log_section.entries], test_messages)
 
     def test_log_messages_rotation(self):
-        """Test that log messages are rotated when limit is exceeded."""
+        """Test that log messages are rotated when the entry limit is exceeded."""
         try:
             from src.desto.app.ui import LogSection
         except ImportError:
             self.skipTest("LogSection not available")
 
         log_section = LogSection()
-        log_section.log_display = Mock()
+        log_section.list_container = Mock()
 
+        limit = 20
         # Add more messages than the limit
-        for i in range(25):  # Default limit is 20
-            log_section.update_log_messages(f"Message {i}")
+        for i in range(limit + 5):
+            log_section.update_log_messages(f"Message {i}", number_of_lines=limit)
 
-        # Should only keep the last 20 messages
-        self.assertEqual(len(log_section.log_messages), 20)
-        self.assertEqual(log_section.log_messages[0], "Message 5")  # First 5 should be dropped
-        self.assertEqual(log_section.log_messages[-1], "Message 24")
+        # Should only keep the last `limit` messages
+        self.assertEqual(len(log_section.entries), limit)
+        self.assertEqual(log_section.entries[0]["text"], "Message 5")  # First 5 should be dropped
+        self.assertEqual(log_section.entries[-1]["text"], f"Message {limit + 4}")
 
 
 if __name__ == "__main__":

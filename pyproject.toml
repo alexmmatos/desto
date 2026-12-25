@@ -12,6 +12,10 @@ dependencies = [
     "rich>=13.0.0",
     "redis>=4.0.0",
     "textual[syntax]>=8.2",
+    "cryptography>=42.0.0",
+    "fastapi>=0.100.0",
+    "uvicorn>=0.23.0",
+    "itsdangerous>=2.0",
 ]
 
 [project.urls]
@@ -34,9 +38,10 @@ dev = [
 ]
 
 [project.scripts]
-desto = "desto.app.dashboard:main"
+desto = "desto.api.__main__:main"
 desto-cli = "desto.cli.cli:cli_main"
 desto-tui = "desto.tui.app:main"
+desto-legacy-ui = "desto.app.dashboard:main"
 
 [build-system]
 requires = ["hatchling"]

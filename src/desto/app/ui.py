@@ -4,14 +4,28 @@ from pathlib import Path
 from loguru import logger
 from nicegui import ui
 
+from desto import __version__
 from desto.core import scripts
 from desto.core.system_stats import SystemMonitor
 
+from . import theme
 from .auth import logout
+from .dashboard_page import DashboardPage
 from .favorites_ui import FavoritesTab
 from .schedule_ui import ScheduleDialog
+from .scripts_page import ScriptsOverview
+from .secrets_page import SecretsPage
 from .sqlite_ui import SQLiteHistoryTab
 from .ui_elements import LogSection, NewScriptTab, ScriptManagerTab, SettingsPanel, SystemStatsPanel
+
+_NAV_ITEMS = [
+    ("dashboard", "Dashboard", "dashboard"),
+    ("scripts", "Scripts", "terminal"),
+    ("secrets", "Secrets", "vpn_key"),
+    ("logs", "Logs", "article"),
+    ("history", "Histórico", "history"),
+    ("settings", "Configurações", "settings"),
+]
 
 
 class UserInterfaceManager:
@@ -26,6 +40,9 @@ class UserInterfaceManager:
         self.tmux_manager = tmux_manager
         self.stats_panel = SystemStatsPanel(ui_settings)
         self.system_monitor = SystemMonitor()
+        self.dashboard_page = DashboardPage(self)
+        self.scripts_overview = ScriptsOverview(self)
+        self.secrets_page = SecretsPage(self)
         self.new_script_tab = NewScriptTab(tmux_manager, self)
         self.schedule_dialog = ScheduleDialog(tmux_manager, self)
         self.log_section = LogSection()
@@ -100,84 +117,88 @@ class UserInterfaceManager:
         return display_value  # Return as-is if no icon
 
     def build_ui(self, show_logout: bool = False):
-        # Listener to update CodeMirror themes and body class for Tailwind
-        def update_dark_mode_ui(v):
-            if v:
-                ui.query("body").classes(add="dark")
-            else:
-                ui.query("body").classes(remove="dark")
-            if (
-                hasattr(self, "new_script_tab")
-                and hasattr(self.new_script_tab, "code_editor")
-                and self.new_script_tab.code_editor
-            ):
-                self.new_script_tab.code_editor.theme = "vscodeDark" if v else "vscodeLight"
-            if (
-                hasattr(self, "script_manager_tab")
-                and hasattr(self.script_manager_tab, "script_preview_editor")
-                and self.script_manager_tab.script_preview_editor
-            ):
-                self.script_manager_tab.script_preview_editor.theme = "vscodeDark" if v else "vscodeLight"
+        theme.apply(ui)
+        self._dark_mode.enable()
+        if self.new_script_tab.code_editor:
+            self.new_script_tab.code_editor.theme = "vscodeDark"
+        if self.script_manager_tab.script_preview_editor:
+            self.script_manager_tab.script_preview_editor.theme = "vscodeDark"
 
-        self._dark_mode.on_value_change(lambda e: update_dark_mode_ui(e.value))
-        update_dark_mode_ui(self._dark_mode.value)
+        with ui.row().classes("w-full no-wrap").style(f"min-height: 100vh; background: {theme.PALETTE['background']};"):
+            tabs = self._build_sidebar(show_logout)
+            self._build_content(tabs)
 
-        # Header
-        with (
-            ui.header(elevated=False)
-            .props("flat")
-            .classes(
-                "bg-white dark:!bg-slate-900 text-slate-900 dark:text-white border-b border-slate-200 dark:border-slate-800 px-6 py-4 items-center justify-between"
-            )
+    def _build_sidebar(self, show_logout: bool):
+        """The left navigation sidebar: brand, section tabs and a status footer. Returns the tabs element."""
+        with ui.column().classes("bg-dark justify-between shrink-0 no-wrap").style(
+            "width: 260px; min-height: 100vh;"
         ):
-            with ui.row().classes("items-center gap-4"):
-                ui.button(on_click=lambda: left_drawer.toggle(), icon="menu").props("flat round color=primary")
-                ui.label("desto").classes("text-2xl font-black tracking-tighter text-primary italic uppercase")
+            with ui.column().classes("w-full gap-1 p-4"):
+                with ui.row().classes("items-center gap-2 px-2 py-3 mb-2"):
+                    ui.icon("terminal", color="primary").classes("text-2xl")
+                    ui.label("Script Manager").classes("text-white font-medium text-base tracking-tight")
 
-            with ui.row().classes("items-center gap-2"):
-                ui.button(icon="dark_mode", on_click=lambda: self._dark_mode.toggle()).props("flat round color=primary")
-                ui.button(on_click=lambda: right_drawer.toggle(), icon="settings").props("flat round color=primary")
+                with ui.tabs().props("vertical dense no-caps indicator-color=primary active-color=primary").classes(
+                    "w-full"
+                ) as tabs:
+                    for key, label, icon in _NAV_ITEMS:
+                        ui.tab(key, label=label, icon=icon)
+
+            with ui.column().classes("w-full gap-2 p-4").style("border-top: 1px solid rgba(255,255,255,0.12)"):
+                with ui.row().classes("items-center gap-2"):
+                    ui.element("div").classes("w-2 h-2 rounded-full bg-emerald-500")
+                    ui.label("Sistema operacional").classes("text-xs text-slate-400")
+                ui.label(f"Python Script Manager v{__version__}").classes("text-[10px] text-slate-500")
                 if show_logout:
-                    ui.button(icon="logout", on_click=logout).props("flat round color=primary").tooltip("Log out")
+                    ui.button("Sair", icon="logout", on_click=logout).props(
+                        "flat dense align=left color=grey-5"
+                    ).classes("w-full justify-start mt-1")
+        return tabs
 
-        # Drawers
-        with ui.left_drawer(value=True).classes(
-            "bg-slate-50 dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 p-6"
-        ) as left_drawer:
-            self.stats_panel.build()
+    def _build_content(self, tabs):
+        """The right-hand content area: one panel per sidebar section."""
+        with ui.column().classes("flex-grow").style("min-height: 100vh; max-height: 100vh; overflow-y: auto;"):
+            with ui.tab_panels(tabs, value="dashboard").props("vertical").classes(
+                "w-full bg-transparent"
+            ).style("min-height: 100vh;"):
+                with ui.tab_panel("dashboard").classes("p-8"):
+                    self.dashboard_page.build()
 
-        with ui.right_drawer(value=False).classes(
-            "bg-slate-50 dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 p-6"
-        ) as right_drawer:
-            self.settings_panel = SettingsPanel(self.tmux_manager, self, right_drawer)
-            self.settings_panel.build()
+                with ui.tab_panel("scripts").classes("p-8"):
+                    self._build_scripts_section()
 
-        # Main content area
-        with ui.column().classes("w-full max-w-6xl mx-auto p-8 gap-8"):
-            # Horizontal Tabs
-            with ui.tabs().classes("w-full justify-start border-b border-slate-200 dark:border-slate-800") as tabs:
-                scripts_tab = ui.tab("Scripts", icon="terminal")
-                new_script_tab = ui.tab("New Script", icon="add")
-                favorites_tab = ui.tab("Favorites", icon="star") if self.favorites_tab else None
-                history_tab = ui.tab("Session History", icon="storage") if self.sqlite_history_tab else None
+                with ui.tab_panel("secrets").classes("p-8"):
+                    self._build_secrets_section()
 
-            with ui.tab_panels(tabs, value=scripts_tab).classes("w-full bg-transparent"):
-                with ui.tab_panel(scripts_tab):
+                with ui.tab_panel("logs").classes("p-8"):
+                    self.log_section.build()
+
+                with ui.tab_panel("history").classes("p-8"):
+                    self._build_history_section()
+
+                with ui.tab_panel("settings").classes("p-8"):
+                    self.settings_panel = SettingsPanel(self.tmux_manager, self)
+                    self.settings_panel.build()
+
+    def _build_scripts_section(self):
+        with ui.column().classes("w-full gap-6"):
+            self.scripts_overview.build()
+
+            with ui.tabs() as sub_tabs:
+                ui.tab("run", label="Executar", icon="rocket_launch")
+                ui.tab("new", label="Novo Script", icon="add")
+                fav_tab = ui.tab("favorites", label="Favoritos", icon="star") if self.favorites_tab else None
+
+            with ui.tab_panels(sub_tabs, value="run").classes("w-full bg-transparent"):
+                with ui.tab_panel("run"):
                     self.script_manager_tab.build()
-
-                with ui.tab_panel(new_script_tab):
+                with ui.tab_panel("new"):
                     self.new_script_tab.build()
-
-                if favorites_tab and self.favorites_tab:
-                    with ui.tab_panel(favorites_tab):
+                if fav_tab:
+                    with ui.tab_panel("favorites"):
                         self.favorites_tab.build()
 
-                if history_tab and self.sqlite_history_tab:
-                    with ui.tab_panel(history_tab):
-                        self.sqlite_history_tab.build()
-
-            # Chain Queue Section
-            with ui.column().classes("w-full gap-4 mt-4"):
+            with ui.column().classes("w-full gap-4"):
                 with ui.row().classes("w-full justify-between items-end"):
                     ui.label("Chain Queue").classes("text-sm font-bold uppercase tracking-wider text-slate-500")
                     with ui.row().classes("gap-2"):
@@ -185,17 +206,34 @@ class UserInterfaceManager:
                             "flat color=warning dense"
                         )
                         ui.button(
-                            "Kill All Sessions",
+                            "Encerrar Tudo",
                             icon="delete_forever",
                             on_click=self.tmux_manager.dialogs.confirm_kill_all_sessions,
                         ).props("flat color=negative dense")
 
-                self.chain_queue_display = ui.column().classes(
-                    "modern-card w-full p-4 dark:!bg-slate-900 rounded-xl min-h-[60px] gap-2 border border-slate-100 dark:border-slate-800"
-                )
+                with ui.card().classes("w-full p-4 min-h-[60px]"):
+                    self.chain_queue_display = ui.column().classes("w-full gap-2")
                 self.refresh_chain_queue_display()
 
-            self.log_section.build()
+            ui.label("Processos").classes("text-sm font-bold uppercase tracking-wider text-slate-500")
+            sessions_container = ui.column().classes("w-full gap-4")
+            self.tmux_manager.dashboard.relocate(sessions_container)
+            self.tmux_manager.dashboard.update_sessions_status(force=True)
+
+    def _build_secrets_section(self):
+        self.secrets_page.build()
+
+    def _build_history_section(self):
+        if self.sqlite_history_tab:
+            self.sqlite_history_tab.build()
+            return
+        with ui.card().classes("p-6"):
+            ui.icon("info", color="primary").classes("text-3xl mb-2")
+            ui.label("Histórico de longo prazo desligado.").classes("text-base font-semibold text-white")
+            ui.label(
+                "Defina SQLITE_ENABLED=true (e opcionalmente SQLITE_DB_PATH) antes de iniciar o desto "
+                "para guardar o histórico de sessões permanentemente."
+            ).classes("text-sm text-slate-400")
 
     def update_log_messages(self, message, number_of_lines=20):
         self.log_section.update_log_messages(message, number_of_lines)
@@ -232,6 +270,7 @@ class UserInterfaceManager:
         set_text(panel.disk_used, f"{stats.disk_used_gb} GB Used")
         set_text(panel.tmux_cpu, f"tmux CPU: {stats.tmux_cpu}")
         set_text(panel.tmux_mem, f"tmux MEM: {stats.tmux_mem}")
+        self.dashboard_page.tick(stats)
 
     def update_script_preview(self, e):
         """Update the script preview editor when a new script is selected."""

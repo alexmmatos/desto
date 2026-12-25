@@ -6,13 +6,16 @@ import subprocess
 import sys
 import threading
 from datetime import datetime
+from pathlib import Path
 
 import redis
 from loguru import logger
 
+from desto.core import scripts
 from desto.core.at_job_manager import AtJobManager
 from desto.core.formatting import decode_hash, extract_at_command, format_scheduled_datetime, parse_atq_output
-from desto.core.recurring import RecurringScheduleManager, describe_interval
+from desto.core.recurring import RecurringScheduleManager, describe_interval, occurrence_session_name
+from desto.core.windowed_schedules import WindowedScheduleManager, is_in_window, parse_time
 from desto.store.models import SessionStatus
 
 
@@ -319,3 +322,91 @@ class ScheduledJobsMixin:
         except Exception as e:
             self.logger.error(f"Failed to run overdue job {job_id}: {e}")
             self.redis_client.redis.hset(key, "status", "failed_internal")
+
+    # --- Windowed schedules: "every N minutes, 08:00-17:00, Mon-Fri" style ----------------
+
+    def create_windowed_schedule(
+        self, name, session_name, script_paths, arguments, weekdays, start_time, end_time, interval_minutes
+    ):
+        """Create a windowed schedule. Returns the schedule id.
+
+        Raises:
+            ScheduleError: if the input is invalid.
+        """
+        try:
+            schedule_id = WindowedScheduleManager(self.redis_client).create(
+                name=name,
+                session_prefix=session_name,
+                script_paths=[str(p) for p in script_paths],
+                arguments=arguments,
+                weekdays=weekdays,
+                start_time=start_time,
+                end_time=end_time,
+                interval_minutes=interval_minutes,
+            )
+        except ValueError as e:
+            raise ScheduleError(str(e)) from e
+        self.notify(f"Windowed schedule '{name}' created", "info")
+        return schedule_id
+
+    def list_windowed_schedules(self):
+        return WindowedScheduleManager(self.redis_client).list()
+
+    def delete_windowed_schedule(self, schedule_id) -> bool:
+        """Delete a windowed schedule. A session it already started keeps running."""
+        return WindowedScheduleManager(self.redis_client).delete(schedule_id)
+
+    def check_windowed_schedules(self):
+        """Start or stop sessions for every windowed schedule, as the time of day now calls for.
+
+        Called periodically (see desto.api.state) - not tied to `at`/cron, so this only needs
+        to notice "are we in the window right now" each time it runs.
+        """
+        manager = WindowedScheduleManager(self.redis_client)
+        now = datetime.now()
+        for schedule in manager.list():
+            if schedule.get("enabled") != "1":
+                continue
+            try:
+                self._check_one_windowed_schedule(manager, schedule, now)
+            except Exception as e:
+                self.logger.error(f"Error checking windowed schedule {schedule.get('id')}: {e}")
+
+    def _check_one_windowed_schedule(self, manager: WindowedScheduleManager, schedule: dict, now: datetime):
+        weekdays = [int(w) for w in schedule["weekdays"].split(",") if w != ""]
+        start = parse_time(schedule["start_time"])
+        end = parse_time(schedule["end_time"])
+        current_session = schedule.get("current_session_name") or ""
+
+        if not is_in_window(now, weekdays, start, end):
+            if current_session and self.is_tmux_session_active(current_session):
+                self.kill_session(current_session)
+            if current_session:
+                manager.update(schedule["id"], current_session_name="")
+            return
+
+        if current_session and self.is_tmux_session_active(current_session):
+            return  # still running the previous occurrence; do not overlap runs
+
+        last_started_at = schedule.get("last_started_at")
+        if last_started_at:
+            elapsed_minutes = (now - datetime.fromisoformat(last_started_at)).total_seconds() / 60
+            if elapsed_minutes < int(schedule["interval_minutes"]):
+                return
+
+        script_paths = shlex.split(schedule.get("script_path", ""))
+        if not script_paths:
+            return
+        arguments = schedule.get("arguments", ".")
+        command = (
+            scripts.launch_command(Path(script_paths[0]), arguments, self.python_executable)
+            if len(script_paths) == 1
+            else scripts.chain_command([(p, arguments) for p in script_paths], self.python_executable)
+        )
+        env = {}
+        for p in script_paths:
+            env.update(self.secrets_store.env_for_script(Path(p).name))
+
+        session_name = self.get_unique_session_name(occurrence_session_name(schedule["session_prefix"], now))
+        if self.start_tmux_session(session_name, command, env=env):
+            manager.record_start(schedule["id"], session_name, now)

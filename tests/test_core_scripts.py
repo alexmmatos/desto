@@ -38,6 +38,23 @@ def test_launch_command_adds_banner():
     assert scripts.launch_command("/s/a.sh", "x") == "echo '=== Running script: a.sh ===' && (bash '/s/a.sh' x)"
 
 
+def test_run_sync_returns_output_and_exit_code(tmp_path):
+    script = tmp_path / "echo.sh"
+    script.write_text("#!/bin/bash\ncat\necho err >&2\nexit 3\n")
+    script.chmod(0o755)
+    result = scripts.run_sync(script, stdin="hi")
+    assert result == {"stdout": "hi", "stderr": "err\n", "exit_code": 3, "timed_out": False}
+
+
+def test_run_sync_reports_timeout(tmp_path):
+    script = tmp_path / "slow.sh"
+    script.write_text("#!/bin/bash\nsleep 5\n")
+    script.chmod(0o755)
+    result = scripts.run_sync(script, timeout=1)
+    assert result["timed_out"] is True
+    assert result["exit_code"] == -1
+
+
 def test_chain_command_runs_in_order_and_numbers_steps():
     assert scripts.chain_command([("/s/a.sh", "1"), ("/s/b.py", "")], "python3") == (
         "echo '=== Running script 1 of 2: a.sh ===' && (bash '/s/a.sh' 1) && echo '=== Running script 2 of 2: b.py ===' && (python3 '/s/b.py' )"

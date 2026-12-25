@@ -172,8 +172,8 @@ class TestLogSectionIntegration(unittest.TestCase):
 
     def test_log_section_initialization(self):
         """Test that LogSection initializes correctly."""
-        self.assertIsInstance(self.log_section.log_messages, list)
-        self.assertEqual(len(self.log_section.log_messages), 0)
+        self.assertIsInstance(self.log_section.entries, list)
+        self.assertEqual(len(self.log_section.entries), 0)
 
     def test_log_section_message_handling(self):
         """Test that LogSection handles messages correctly."""
@@ -183,14 +183,15 @@ class TestLogSectionIntegration(unittest.TestCase):
         for msg in test_messages:
             self.log_section.update_log_messages(msg)
 
-        # Verify messages were stored
-        self.assertEqual(len(self.log_section.log_messages), 3)
-        self.assertEqual(self.log_section.log_messages, test_messages)
+        # Verify messages were stored, each wrapped with a level and timestamp
+        self.assertEqual(len(self.log_section.entries), 3)
+        self.assertEqual([e["text"] for e in self.log_section.entries], test_messages)
+        self.assertTrue(all(e["level"] == "INFO" for e in self.log_section.entries))
 
     def test_log_section_ui_component_setup(self):
         """Test that LogSection sets up UI components correctly."""
         # This test verifies the structure without needing actual NiceGUI
-        self.assertTrue(hasattr(self.log_section, "log_messages"))
+        self.assertTrue(hasattr(self.log_section, "entries"))
         self.assertTrue(hasattr(self.log_section, "update_log_messages"))
         self.assertTrue(hasattr(self.log_section, "refresh_log_display"))
 

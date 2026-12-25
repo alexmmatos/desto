@@ -44,6 +44,12 @@ class SessionsDashboard:
     def clear_sessions_container(self):
         self.sessions_container.clear()
 
+    def relocate(self, container):
+        """Move rendering into a new container, e.g. once the owning page builds its real layout."""
+        old = self.sessions_container
+        self.sessions_container = container
+        old.delete()
+
     def add_to_sessions_container(self, content):
         with self.sessions_container:
             content()

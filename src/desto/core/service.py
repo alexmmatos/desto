@@ -32,6 +32,7 @@ from desto.core.formatting import (
     summarize_jobs,
 )
 from desto.core.scheduled_jobs import ScheduledJobsMixin
+from desto.core.secrets import SecretsStore
 from desto.core.session_metrics import read_history, read_summaries
 from desto.store.client import DestoRedisClient
 from desto.store.desto_manager import DestoManager
@@ -103,6 +104,7 @@ class DestoService(ScheduledJobsMixin):
         self.desto_manager = DestoManager(self.redis_client, sqlite_store=sqlite_store)
         self.pubsub = SessionPubSub(self.redis_client)
         self.job_manager = JobManager(self.redis_client)
+        self.secrets_store = SecretsStore()
         logger.info(f"desto service initialized - log_dir: {self.LOG_DIR}, scripts_dir: {self.SCRIPTS_DIR}")
 
     # --- Front-end hooks ------------------------------------------------------------
@@ -277,10 +279,12 @@ class DestoService(ScheduledJobsMixin):
 
     # --- Launching ------------------------------------------------------------------
 
-    def start_tmux_session(self, session_name, command, instance_logger=None) -> bool:
+    def start_tmux_session(self, session_name, command, instance_logger=None, env: Optional[dict] = None) -> bool:
         """Start command in a new detached tmux session, logging its output to <LOG_DIR>/<session_name>.log.
 
         Refuses names already used by a scheduled session or an active tmux session.
+        env, if given, is set as the new tmux session's environment (via `tmux -e`, not shell
+        text) so its values never appear in the command, the log file or session_script's banners.
         Returns True if the session started.
         """
         for session in self.desto_manager.session_manager.list_all_sessions():
@@ -309,18 +313,13 @@ class DestoService(ScheduledJobsMixin):
             self.notify(msg, "negative")
             return False
 
+        tmux_cmd = ["tmux", "new-session", "-d", "-s", session_name]
+        for key, value in (env or {}).items():
+            tmux_cmd += ["-e", f"{key}={value}"]
+        tmux_cmd += ["bash", "-c", self._logged_command(session_name, command, log_file)]
         try:
             subprocess.run(
-                [
-                    "tmux",
-                    "new-session",
-                    "-d",
-                    "-s",
-                    session_name,
-                    "bash",
-                    "-c",
-                    self._logged_command(session_name, command, log_file),
-                ],
+                tmux_cmd,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,

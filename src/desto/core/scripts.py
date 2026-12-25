@@ -6,6 +6,7 @@ way whichever front end started it.
 
 import re
 import shlex
+import subprocess
 import sys
 from pathlib import Path
 
@@ -64,6 +65,27 @@ def launch_command(script_path, arguments: str = "", python_executable: str = "p
     """Command for launching one script: a banner line in the log, then the script."""
     marker = f"echo {shlex.quote(f'=== Running script: {Path(script_path).name} ===')}"
     return f"{marker} && ({build_execution_command(script_path, arguments, python_executable)})"
+
+
+def run_sync(script_path, arguments: str = "", python_executable: str = "python3", env: dict | None = None, stdin: str = "", timeout: int = 30) -> dict:
+    """Run one script to completion and return its result, like an AWS Lambda invoke.
+
+    No tmux session or log file: the caller gets stdout/stderr/exit_code directly, which is
+    what turns a script into a request/response API instead of a background job.
+    """
+    command = build_execution_command(script_path, arguments, python_executable)
+    try:
+        result = subprocess.run(
+            ["bash", "-c", command],
+            input=stdin,
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=max(1, min(timeout, 300)),
+        )
+    except subprocess.TimeoutExpired:
+        return {"stdout": "", "stderr": f"Timed out after {timeout}s", "exit_code": -1, "timed_out": True}
+    return {"stdout": result.stdout, "stderr": result.stderr, "exit_code": result.returncode, "timed_out": False}
 
 
 def chain_command(chain, python_executable: str = "python3", continue_on_error: bool = False) -> str:

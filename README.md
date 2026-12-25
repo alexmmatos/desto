@@ -152,6 +152,7 @@ Listens on localhost only, with an optional password login and a warning if it's
 | ⭐ **Favorites** | Save, search and re-run frequent commands, with usage counts. [Learn more →](https://desto.readthedocs.io/user-guide/favorites/) |
 | 🔔 **Notify** | Optional [Pushbullet](https://www.pushbullet.com/) push when a job finishes, with its exit code. |
 | 🗄️ **History** | Session tracking in [Redis](https://redis.io/about/), plus optional [SQLite](https://www.sqlite.org/) that keeps history forever. [Learn more →](https://desto.readthedocs.io/user-guide/sqlite-persistence/) |
+| 🔑 **Secrets** | Encrypted-at-rest API keys and passwords (global or per-script), injected into a session's environment at launch time - never written into the command, the log or the shell history. |
 | 🌙 **Dark mode** | One click, top right. |
 
 <details>
@@ -228,6 +229,8 @@ All settings are environment variables. The most common ones:
 | `DESTO_METRICS_INTERVAL` | `5` | Seconds between usage samples. |
 
 See the [configuration reference](https://desto.readthedocs.io/reference/configuration/) for the full list.
+
+Secrets added in the **Secrets** tab are encrypted with a key kept at `~/.desto/secret.key` (`chmod 600`) and stored alongside it in `~/.desto/secrets.json`; nothing needs to be configured to use them.
 </details>
 
 ## 🤝 Contributing

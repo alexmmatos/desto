@@ -32,8 +32,6 @@ class SystemStatsPanel:
 
     def build(self):
         with ui.column().classes("w-full gap-6"):
-            ui.label("System Stats").classes("text-xl font-bold text-slate-900 dark:text-white mb-2")
-
             # CPU Section
             with ui.column().classes("w-full gap-2"):
                 with ui.row().classes("w-full justify-between items-center"):
@@ -131,6 +129,7 @@ class SettingsPanel:
         self.right_drawer = right_drawer
         self.scripts_dir_input = None
         self.logs_dir_input = None
+        self.python_executable_input = None
         self.pushbullet_input = None
         # load persisted config
         self._config_path = Path.home() / ".desto_config.json"
@@ -144,6 +143,11 @@ class SettingsPanel:
                 if api_key:
                     # store on tmux_manager for runtime access
                     setattr(self.tmux_manager, "pushbullet_api_key", api_key)
+                python_executable = data.get("python_executable")
+                if python_executable and self.ui_manager:
+                    self.ui_manager.ui_settings.setdefault("script_settings", {})["python_executable"] = (
+                        python_executable
+                    )
         except Exception:
             logger.debug("Failed to load persisted config", exc_info=True)
 
@@ -160,6 +164,18 @@ class SettingsPanel:
                 label="Logs Directory",
                 value=str(self.tmux_manager.LOG_DIR),
             ).classes("w-full")
+
+            self.python_executable_input = ui.input(
+                label="Interpretador Python",
+                value=self.ui_manager.python_executable if self.ui_manager else "python3",
+                placeholder="python3",
+            ).classes("w-full")
+
+            metrics_interval = self.ui_manager.ui_settings.get("metrics", {}).get("interval", 5.0) if self.ui_manager else 5.0
+            ui.label(
+                f"Intervalo de métricas: {metrics_interval:g}s (defina DESTO_METRICS_INTERVAL e reinicie o desto "
+                "para mudar - o coletor já roda em segundo plano com o valor atual)."
+            ).classes("text-xs text-slate-500")
 
             # Pushbullet API key input
             existing_key = getattr(
@@ -207,10 +223,20 @@ class SettingsPanel:
                 "outline color=secondary"
             ).classes("w-full")
 
-        with ui.row().classes("w-full justify-center mt-8"):
-            ui.button("Close Panel", icon="close", on_click=lambda: self.right_drawer.toggle()).props(
-                "flat color=slate-500"
-            )
+        with ui.card().classes("p-4 mt-6"):
+            ui.label("Sobre").classes("text-xs font-bold uppercase tracking-wider text-slate-500 mb-2")
+            from desto import __version__
+
+            redis_ok = self.tmux_manager.redis_client.is_connected()
+            sqlite_ok = bool(getattr(self.tmux_manager.desto_manager.sqlite_store, "enabled", False))
+            for label, value in [
+                ("Versão", f"Python Script Manager v{__version__}"),
+                ("Redis", "conectado" if redis_ok else "indisponível"),
+                ("Histórico SQLite", "ativado" if sqlite_ok else "desativado"),
+            ]:
+                with ui.row().classes("w-full justify-between text-sm"):
+                    ui.label(label).classes("text-slate-500")
+                    ui.label(value).classes("text-white font-medium")
 
     def save_settings(self):
         scripts_dir = Path(self.scripts_dir_input.value).expanduser()
@@ -227,10 +253,15 @@ class SettingsPanel:
         if valid:
             self.tmux_manager.SCRIPTS_DIR = scripts_dir
             self.tmux_manager.LOG_DIR = logs_dir
+            python_executable = (self.python_executable_input.value or "python3").strip() or "python3"
+            if self.ui_manager:
+                self.ui_manager.ui_settings.setdefault("script_settings", {})["python_executable"] = (
+                    python_executable
+                )
             try:
                 api_key = self.pushbullet_input.value.strip()
                 setattr(self.tmux_manager, "pushbullet_api_key", api_key)
-                cfg = {"pushbullet_api_key": api_key}
+                cfg = {"pushbullet_api_key": api_key, "python_executable": python_executable}
                 self._config_path.write_text(json.dumps(cfg))
             except Exception:
                 logger.debug("Failed to persist config", exc_info=True)
@@ -309,45 +340,108 @@ class NewScriptTab:
                 self.ui_manager.script_path_select.value = script_path.name
 
 
+_LOG_LEVEL_COLORS = {
+    "ERROR": "text-red-400",
+    "WARNING": "text-amber-400",
+    "SUCCESS": "text-emerald-400",
+    "INFO": "text-slate-300",
+    "DEBUG": "text-slate-500",
+}
+_LOG_MAX_ENTRIES = 500
+_LOG_SHOWN_LIMIT = 200
+
+
 class LogSection:
+    """A live, filterable view of the application's log lines: search, level and script/session text."""
+
     def __init__(self):
-        self.log_display = None
-        self.log_messages = []
+        self.entries = []  # [{"time", "level", "text"}, ...], oldest first
+        self.list_container = None
+        self.search_input = None
+        self.level_select = None
+        self._last_key = None
 
     def build(self):
-        with ui.column().classes("w-full gap-4 mt-8"):
-            with ui.row().classes("w-full justify-between items-center"):
-                ui.label("System Logs").classes("text-lg font-bold text-slate-900 dark:text-white")
-                show_logs = ui.switch("Show Logs", value=True).props("dense")
-
-            log_card = ui.card().classes(
-                "modern-card w-full p-0 bg-slate-100 dark:bg-slate-900 rounded-xl shadow-lg overflow-hidden transition-all"
-            )
-            with log_card:
-                self.log_display = (
-                    ui.textarea("")
-                    .classes(
-                        "w-full h-64 font-mono text-xs p-4 bg-transparent text-slate-700 dark:text-emerald-400 border-none"
+        with ui.column().classes("w-full gap-3"):
+            with ui.row().classes("w-full justify-between items-center flex-wrap gap-2"):
+                ui.label("System Logs").classes("text-lg font-bold text-white")
+                with ui.row().classes("items-center gap-2"):
+                    self.search_input = (
+                        ui.input(placeholder="Buscar por script, sessão ou texto...")
+                        .props("dense outlined rounded")
+                        .classes("w-72")
                     )
-                    .props("readonly borderless fill-viewport")
+                    self.level_select = (
+                        ui.select(["Todos", "ERROR", "WARNING", "SUCCESS", "INFO", "DEBUG"], value="Todos")
+                        .props("dense outlined rounded")
+                        .classes("w-32")
+                    )
+                    ui.button(icon="content_copy", on_click=self.copy_visible).props(
+                        "flat dense round color=secondary"
+                    ).tooltip("Copiar")
+                    ui.button(icon="delete_sweep", on_click=self.clear_view).props(
+                        "flat dense round color=negative"
+                    ).tooltip("Limpar visualização")
+
+            self.search_input.on("keyup", lambda: self.refresh_log_display(force=True))
+            self.level_select.on_value_change(lambda e: self.refresh_log_display(force=True))
+
+            with ui.card().classes("w-full p-0"):
+                self.list_container = ui.column().classes("w-full gap-0 p-3 font-mono text-xs overflow-y-auto").style(
+                    "height: 420px;"
                 )
+            self.refresh_log_display(force=True)
 
-            def toggle_log_card_visibility(value):
-                log_card.set_visibility(value)
+    def update_log_messages(self, message, number_of_lines=_LOG_MAX_ENTRIES):
+        """Record one log line: message is a {"time", "level", "text"} dict, or a plain string (level INFO)."""
+        entry = message if isinstance(message, dict) else {
+            "time": datetime.now().strftime("%H:%M:%S"),
+            "level": "INFO",
+            "text": str(message),
+        }
+        self.entries.append(entry)
+        if len(self.entries) > number_of_lines:
+            self.entries.pop(0)
 
-            show_logs.on_value_change(lambda e: toggle_log_card_visibility(e.value))
-            log_card.set_visibility(show_logs.value)
+    def _visible_entries(self):
+        query = (self.search_input.value or "").strip().lower() if self.search_input else ""
+        level = self.level_select.value if self.level_select else "Todos"
+        return [
+            e
+            for e in self.entries
+            if (level == "Todos" or e["level"] == level) and (not query or query in e["text"].lower())
+        ]
 
-    def update_log_messages(self, message, number_of_lines=20):
-        self.log_messages.append(message)
-        if len(self.log_messages) > number_of_lines:
-            self.log_messages.pop(0)
+    def refresh_log_display(self, force=False):
+        if self.list_container is None:
+            return
+        query = (self.search_input.value or "").strip().lower() if self.search_input else ""
+        level = self.level_select.value if self.level_select else "Todos"
+        key = (query, level, len(self.entries))
+        if not force and key == self._last_key:
+            return
+        self._last_key = key
+        shown = self._visible_entries()[-_LOG_SHOWN_LIMIT:]
+        self.list_container.clear()
+        with self.list_container:
+            if not shown:
+                ui.label("Nenhuma linha de log.").classes("text-slate-500 italic")
+            for e in shown:
+                color = _LOG_LEVEL_COLORS.get(e["level"], "text-slate-300")
+                with ui.row().classes("w-full gap-2 flex-nowrap items-start"):
+                    ui.label(e["time"]).classes("text-slate-600 shrink-0")
+                    ui.label(e["level"]).classes(f"{color} shrink-0 w-16 font-bold")
+                    ui.label(e["text"]).classes(f"{color} break-all")
 
-    def refresh_log_display(self):
-        if self.log_display:
-            text = "\n".join(self.log_messages)
-            if self.log_display.value != text:
-                self.log_display.value = text
+    def copy_visible(self):
+        text = "\n".join(f"{e['time']} {e['level']} {e['text']}" for e in self._visible_entries())
+        ui.run_javascript(f"navigator.clipboard.writeText({json.dumps(text)})")
+        ui.notification("Logs copiados.", type="positive")
+
+    def clear_view(self):
+        self.entries.clear()
+        self._last_key = None
+        self.refresh_log_display(force=True)
 
 
 class ScriptManagerTab:
@@ -370,7 +464,8 @@ class ScriptManagerTab:
             return
         try:
             full_cmd = scripts.launch_command(script_path, arguments, self.ui_manager.python_executable)
-            self.ui_manager.tmux_manager.start_tmux_session(session_name, full_cmd, logger)
+            env = self.ui_manager.tmux_manager.secrets_store.env_for_script(actual_filename)
+            self.ui_manager.tmux_manager.start_tmux_session(session_name, full_cmd, logger, env=env)
             ui.notification(f"Launched session '{session_name}'", type="positive")
         except Exception as e:
             logger.error(f"Failed to launch session: {e}")
@@ -390,7 +485,11 @@ class ScriptManagerTab:
             return
         try:
             full_cmd = scripts.chain_command(chain, self.ui_manager.python_executable)
-            self.ui_manager.tmux_manager.start_tmux_session(session_name, full_cmd, logger)
+            store = self.ui_manager.tmux_manager.secrets_store
+            env = {}
+            for script_path, _ in chain:
+                env.update(store.env_for_script(Path(script_path).name))
+            self.ui_manager.tmux_manager.start_tmux_session(session_name, full_cmd, logger, env=env)
             ui.notification(f"Launched chain '{session_name}' ({len(chain)} scripts)", type="positive")
         except Exception as e:
             logger.error(f"Failed to launch chain: {e}")
